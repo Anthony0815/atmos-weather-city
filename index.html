@@ -34,7 +34,6 @@
   ::selection{background:rgba(111,211,255,.25)}
   #gl{position:fixed;inset:0;width:100%;height:100%;display:block;cursor:grab;touch-action:none}
   #gl.dragging{cursor:grabbing}
-  #lens{position:fixed;inset:0;width:100%;height:100%;z-index:3;pointer-events:none;opacity:0;transition:opacity .6s ease}
   #veil{
     position:fixed;inset:0;pointer-events:none;z-index:2;
     background:
@@ -42,7 +41,9 @@
       linear-gradient(180deg,rgba(3,9,15,.55),transparent 22%,transparent 68%,rgba(3,9,15,.74));
   }
   #hud{position:fixed;inset:0;z-index:10;pointer-events:none;padding:26px 30px 22px}
-  #hud.hidden{opacity:0}
+  #hud{transition:opacity .45s ease}
+  #hud.hidden{opacity:0;pointer-events:none}
+  #hud.hidden *{pointer-events:none!important}
   .mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
 
   /* ---------------- top ---------------- */
@@ -290,11 +291,13 @@
 @keyframes lensDrift{from{background-position:0 0}to{background-position:0 120px}}
   #drops{position:fixed;inset:0;z-index:3;pointer-events:none;width:100%;height:100%;opacity:0;transition:opacity .75s ease}
   #drops.on{opacity:1}
+  #exitImmersive{display:none;position:fixed;right:22px;bottom:22px;z-index:80;padding:9px 13px;border:1px solid var(--line);border-radius:8px;background:rgba(5,14,23,.70);backdrop-filter:blur(14px);font:8px var(--mono);letter-spacing:.10em;color:#c6dce9}
+  body.immersive #exitImmersive{display:block}
+  body.immersive #veil{opacity:.28}
 </style>
 </head>
 <body>
 <canvas id="gl" aria-label="实时天气三维场景"></canvas>
-<canvas id="lens" aria-hidden="true"></canvas>
 <canvas id="drops" aria-hidden="true"></canvas>
 <div id="veil"></div>
 
@@ -308,7 +311,7 @@
 <div id="hud">
   <header class="top">
     <div class="brand">
-      <div class="brand-mark">ATMOS<span>°</span><b class="engine"> / WEATHER ENGINE</b><em>V3.7.0</em></div>
+      <div class="brand-mark">ATMOS<span>°</span><b class="engine"> / WEATHER ENGINE</b><em>V4.0.0</em></div>
       <h1>实时天气 · 三维映射</h1>
       <p>LIVE WEATHER, RENDERED IN REAL TIME</p>
     </div>
@@ -407,6 +410,7 @@
       <button class="ctrl view-btn" data-view="2">地表</button>
       <button class="ctrl on" id="labelsBtn">标注</button>
       <div class="divider"></div>
+      <button class="ctrl" id="immersiveBtn" title="隐藏界面，快捷键 H">沉浸</button>
       <button class="ctrl" id="refreshBtn">刷新 <span class="count" id="refreshIn">--:--</span></button>
     </div>
     <div class="search-wrap">
@@ -428,9 +432,11 @@
   <div class="edge tl"></div><div class="edge tr"></div><div class="edge bl"></div><div class="edge br"></div>
 </div>
 
+<button id="exitImmersive" type="button">退出沉浸 · H</button>
 <div id="toast"></div>
 <div id="err"></div>
 
+<!-- weather-scene-city.js -->
 <script>
 "use strict";
 /* =========================================================================
@@ -1262,9 +1268,9 @@
       this.lastVP = m4();
       this.lastView = m4();
       this.lastProj = m4();
-      this.fx = { rain: 0, cloud: 0, uv: 0, light: 0, wet: 0, snow: 0 };
+      this.fx = { rain: 0, cloud: 0, uv: 0, light: 0, wet: 0, snow: 0, fog: 0 };
       this.snowCover = 0;
-      this.fxTarget = { rain: 0, cloud: 0, uv: 0, light: 0, wet: 0, snow: 0 };
+      this.fxTarget = { rain: 0, cloud: 0, uv: 0, light: 0, wet: 0, snow: 0, fog: 0 };
       this.world = buildWorld();
       this.batches = [];
       this.lampPositions = this.world.lampPositions;
@@ -1273,8 +1279,9 @@
       this.cam = { az: 0.72, el: 0.10, dist: 74.0, tx: 0, ty: 17.0, tz: -6.0 };
       this.camGoal = { az: 0.72, el: 0.10, dist: 74.0, tx: 0, ty: 17.0, tz: -6.0 };
       this.sun = { dir: [0, -1, 0], alt: -1, moon: [0, 1, 0], day: 0, twilight: 0 };
-      this.quality = { bloomScale: 0.5, rainMax: 2600 };
+      this.quality = { bloomScale: 0.5, rainMax: 2600, pixelScale: 1, reflectionInterval: 0 };
       this._initRenderer();
+      if (new URLSearchParams(location.search).has("metrics")) window.__atmos = this;
     }
 
     setPlace(p) {
@@ -1289,8 +1296,11 @@
       const cloud = clamp((e?.cloud || 0) / 100, 0, 1);
       const uv = clamp((e?.uv || 0) / 11, 0, 1);
       const light = clamp((e?.shortwave || 0) / 1000, 0, 1);
-      const wet = snow ? 0 : (rain > 0.015 ? clamp(0.35 + rain * 0.8, 0, 1) : (e?.rainTotal24 > 0.1 ? 0.25 : 0));
-      this.fxTarget = { rain, cloud, uv, light, wet, snow };
+      const wet = snow ? 0 : (rain > 0.015 ? clamp(0.35 + rain * 0.8, 0, 1) : (e?.dailyRain > 0.1 ? 0.22 : 0));
+      const visibility = Number(e?.visibility);
+      const mist = Number.isFinite(visibility) ? clamp((9000 - visibility) / 8500, 0, 1) : 0;
+      const fog = e?.group === "fog" ? Math.max(0.72, mist) : clamp(mist * 0.72 + rain * 0.10 + snow * 0.18, 0, 1);
+      this.fxTarget = { rain, cloud, uv, light, wet, snow, fog };
       if (snow) this.snowCover = Math.max(this.snowCover || 0, snow * 0.82);
     }
 
@@ -1314,8 +1324,8 @@
   window.WeatherScene = WeatherScene;
   window.WeatherTerrain = { H: terrainH, N: terrainN, R: 62 };
 })();
-
 </script>
+<!-- weather-gl-city.js -->
 <script>
 "use strict";
 /* =========================================================================
@@ -1446,6 +1456,7 @@ uniform vec3 uMoonColor;
 uniform float uFogDen;
 uniform float uGroundFog;
 uniform float uWet;
+uniform float uRain;
 uniform float uSnow;
 uniform float uWater;
 uniform float uTime;
@@ -1457,6 +1468,10 @@ uniform float uDay;
 uniform float uDetail;
 uniform float uReflect;
 uniform float uWindowTint;
+uniform float uLightning;
+uniform sampler2D uReflectionTex;
+uniform mat4 uReflectionVP;
+uniform float uReflectionAvailable;
 uniform int uLampCount;
 uniform vec3 uLampPos[4];
 uniform vec3 uLampColor[4];
@@ -1495,6 +1510,15 @@ float shadowAt(vec3 p) {
     }
   }
   return s / 9.0;
+}
+
+
+vec3 environment(vec3 d, float rough) {
+  float h = clamp(d.y, 0.0, 1.0);
+  vec3 sky = mix(uFogColor * 1.12, uSkyAmb * 1.92, pow(h, 0.42));
+  sky = mix(uGroundAmb * 0.42, sky, smoothstep(-0.18, 0.035, d.y));
+  float sun = pow(max(dot(d, uSunDir), 0.0), mix(180.0, 14.0, rough));
+  return sky + uSunColor * sun * (0.07 + 0.12 * (1.0 - rough));
 }
 
 void main() {
@@ -1536,11 +1560,21 @@ void main() {
   base = mix(base, vec3(0.19, 0.26, 0.32), winDay * 0.44);
   base *= mix(1.0, 0.78, winDay);
 
+  float upFacing = smoothstep(0.30, 0.82, N.y);
+  float wetUp = clamp(uWet * upFacing, 0.0, 1.0);
+  float poolNoise = vnoise2(vWorld.xz * 0.31 + vec2(7.2, 2.8)) * 0.72 + vnoise2(vWorld.xz * 1.15) * 0.28;
+  float puddle = smoothstep(0.46, 0.69, poolNoise) * wetUp;
+  float rough = clamp(mix(uRough, mix(0.28, 0.065, puddle), wetUp), 0.045, 1.0);
+  if (uWater > 0.5) rough = 0.055;
+  vec3 F0 = mix(vec3(0.04), base, clamp(uMetal, 0.0, 1.0));
+  F0 = mix(F0, vec3(0.035), wetUp * 0.82);
+
   float ndl = max(dot(N, uSunDir), 0.0);
   float sh = uShadowOn > 0.5 ? shadowAt(vWorld + N * 0.035) : 1.0;
   vec3 light = uSunColor * ndl * sh;
   vec3 amb = mix(uGroundAmb, uSkyAmb, clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
-  vec3 col = base * (amb + light);
+  amb += vec3(0.32, 0.42, 0.62) * uLightning;
+  vec3 col = base * (1.0 - clamp(uMetal, 0.0, 1.0) * 0.82) * (amb + light);
   col += base * vec3(0.20, 0.22, 0.26) * uDay * (0.55 + 0.45 * max(N.y, 0.0));
   col += base * uMoonColor * max(N.y, 0.0) * 0.3;
 
@@ -1549,8 +1583,28 @@ void main() {
   vec3 rimTint = mix(vec3(0.13, 0.18, 0.28), uSkyAmb * 2.2, 0.45);
   col += rimTint * fres * 0.075;
   vec3 reflDir = reflect(-V, N);
-  vec3 reflCol = mix(uSkyAmb * 1.8, uFogColor, 0.52) + uSunColor * pow(max(dot(reflDir, uSunDir), 0.0), 6.0) * 0.18;
-  col = mix(col, reflCol, clamp(uReflect * (0.18 + 0.56 * fres), 0.0, 0.68));
+  vec3 reflCol = environment(reflDir, rough);
+  vec4 reflectionClip = uReflectionVP * vec4(vWorld, 1.0);
+  vec2 reflectionUv = reflectionClip.xy / max(reflectionClip.w, 0.0001) * 0.5 + 0.5;
+  vec2 rippleDistort = vec2(
+    vnoise2(vWorld.xz * 2.8 + uTime * 0.13),
+    vnoise2(vWorld.zx * 3.1 - uTime * 0.11)
+  ) - 0.5;
+  reflectionUv += rippleDistort * (0.002 + uWet * uRain * 0.002) * (0.4 + puddle);
+  float reflectionValid = step(0.002, reflectionUv.x) * step(reflectionUv.x, 0.998) * step(0.002, reflectionUv.y) * step(reflectionUv.y, 0.998) * step(0.0, reflectionClip.w);
+  vec2 reflectionBlur = vec2(0.0012 + rough * 0.0042);
+  vec3 planar = texture(uReflectionTex, reflectionUv).rgb * 0.40;
+  planar += texture(uReflectionTex, reflectionUv + vec2(reflectionBlur.x, 0.0)).rgb * 0.15;
+  planar += texture(uReflectionTex, reflectionUv - vec2(reflectionBlur.x, 0.0)).rgb * 0.15;
+  planar += texture(uReflectionTex, reflectionUv + vec2(0.0, reflectionBlur.y)).rgb * 0.15;
+  planar += texture(uReflectionTex, reflectionUv - vec2(0.0, reflectionBlur.y)).rgb * 0.15;
+  float planarMix = uReflectionAvailable * reflectionValid * wetUp * (0.48 + 0.42 * puddle);
+  reflCol = mix(reflCol, planar * 1.18, clamp(planarMix, 0.0, 0.92));
+  float NoV = max(dot(N, V), 0.001);
+  vec3 envF = F0 + (max(vec3(1.0 - rough), F0) - F0) * pow(1.0 - NoV, 5.0);
+  col += reflCol * envF * (0.22 + uReflect * 1.32 + wetUp * 1.72);
+  float planarSurface = uReflectionAvailable * reflectionValid * wetUp * (0.18 + 0.50 * puddle);
+  col = mix(col, col * 0.58 + planar * 0.78, clamp(planarSurface, 0.0, 0.68));
 
   vec3 cityLight = vec3(0.0);
   for (int i = 0; i < 4; i++) {
@@ -1561,19 +1615,29 @@ void main() {
     float nl = max(dot(N, normalize(d)), 0.0);
     vec3 lampAdd = uLampColor[i] * uLampPower[i] * att * (0.16 + 0.84 * nl);
     col += base * lampAdd;
+    vec3 lampH = normalize(normalize(d) + V);
+    float lampSpec = pow(max(dot(N, lampH), 0.0), mix(160.0, 20.0, rough));
+    col += uLampColor[i] * uLampPower[i] * att * lampSpec * mix(0.018, 0.20, wetUp) * (0.40 + fres);
     cityLight += lampAdd;
   }
 
-  float wetMask = uWet * (1.0 - smoothstep(0.15, 0.95, N.y));
-  col *= 1.0 - wetMask * 0.26;
+  float wetMask = uWet * upFacing;
+  float wetWall = uWet * (1.0 - upFacing) * grime * 0.18;
+  col *= 1.0 - wetMask * mix(0.12, 0.34, puddle) - wetWall;
   col *= 1.0 - 0.16 * detailMask * wallMask * (1.0 - smoothstep(0.0, 2.4, vWorld.y));
 
   vec3 H = normalize(V + uSunDir);
-  float specPow = mix(90.0, 24.0, clamp(uRough, 0.0, 1.0)) * (0.75 + 0.5 * grain);
-  float gloss = mix(0.035 + 0.05 * (1.0 - clamp(uRough, 0.0, 1.0)), 0.7, uWet);
-  vec3 specTint = mix(vec3(1.0), vC * 1.5, clamp(uMetal, 0.0, 1.0));
-  float spec = pow(max(dot(N, H), 0.0), specPow);
-  col += uSunColor * spec * gloss * specTint * 0.62 * sh;
+  float NoH = max(dot(N, H), 0.0);
+  float VoH = max(dot(V, H), 0.0);
+  float a = rough * rough;
+  float a2 = a * a;
+  float dTerm = NoH * NoH * (a2 - 1.0) + 1.0;
+  float D = a2 / max(3.14159265 * dTerm * dTerm, 0.0001);
+  float gv = clamp((rough + 1.0) * 0.125, 0.0, 1.0);
+  float G = (NoV / (NoV * (1.0 - gv) + gv)) * (ndl / (ndl * (1.0 - gv) + gv + 0.0001));
+  vec3 F = F0 + (1.0 - F0) * pow(1.0 - VoH, 5.0);
+  vec3 spec = min(D * G * F / max(4.0 * NoV * ndl, 0.001), vec3(8.0));
+  col += uSunColor * spec * ndl * sh;
 
   if (uWater > 0.5) {
     float glint = pow(max(dot(reflect(-uSunDir, N), V), 0.0), 90.0);
@@ -1585,13 +1649,14 @@ void main() {
   col += base * uEmissive * mix(1.0, wj, uWindowTint);
 
   if (uSnow > 0.001) {
-    vec3 snowLit = vec3(0.78, 0.85, 0.93) * (amb * 2.8 + light * 1.15) + vec3(0.10, 0.12, 0.15) * (1.0 - uDay) + cityLight * 0.42 + vec3(0.035, 0.045, 0.062);
-    float sn = uSnow * smoothstep(-0.15, 0.55, abs(N.y));
-    col = mix(col, snowLit, clamp(sn * 0.86, 0.0, 0.88));
+    float snowMask = smoothstep(0.18, 0.72, N.y);
+    float drift = 0.82 + 0.18 * vnoise2(vWorld.xz * 1.6 + vWorld.y * 0.2);
+    float sn = clamp(uSnow * snowMask * drift, 0.0, 1.0);
+    vec3 snowN = normalize(mix(N, vec3(0.0, 1.0, 0.0), sn * 0.32));
+    float snowDirect = max(dot(snowN, uSunDir), 0.0) * sh;
+    vec3 snowLit = vec3(0.76, 0.83, 0.91) * (amb * 2.3 + uSunColor * snowDirect * 0.74) + vec3(0.055, 0.068, 0.090) + cityLight * 0.26;
+    col = mix(col, snowLit, sn * 0.93);
   }
-
-    float lowSnow = (1.0 - smoothstep(5.0, 8.0, vWorld.y)) * uSnow;
-  col = mix(col, vec3(0.72, 0.78, 0.88) + cityLight * 0.35, clamp(lowSnow * 0.95, 0.0, 0.78));
 
   float dist = length(uCamPos - vWorld);
   float hfog = exp(-max(vWorld.y, 0.0) * 0.075);
@@ -1634,6 +1699,7 @@ uniform vec3 uHorizonNight;
 uniform vec3 uFogColor;
 uniform float uUV;
 uniform float uOvercast;
+uniform float uLightning;
 out vec4 outColor;
 
 float hash21(vec2 p) {
@@ -1671,6 +1737,10 @@ void main() {
   col = mix(col, below, smoothstep(0.02, -0.20, y));
 
   float sunAmt = max(dot(dir, uSunDir), 0.0);
+  float rayPhase = 0.0597 * (1.0 + sunAmt * sunAmt);
+  float g = 0.72;
+  float miePhase = (1.0 - g * g) / max(0.18, pow(1.0 + g * g - 2.0 * g * sunAmt, 1.5));
+  col += uSunColor * (rayPhase * 0.028 + miePhase * 0.010) * (0.25 + 0.75 * uDay) * (1.0 - 0.62 * uOvercast);
   col += vec3(1.0, 0.32, 0.08) * uTwilight * pow(1.0 - max(y, 0.0), 4.0) * 0.22;
   col += uSunColor * pow(sunAmt, 24.0) * 0.16 * smoothstep(-0.08, 0.06, uSunDir.y);
 
@@ -1709,20 +1779,25 @@ void main() {
   float nmix = n * 0.58 + n2 * 0.30 + n3 * 0.12;
   float cov = smoothstep(0.57 - 0.22 * uOvercast, 0.85 - 0.16 * uOvercast, nmix) * cband;
   float shade = smoothstep(0.22, 0.78, n2);
-  vec3 cloudCol = mix(vec3(0.075, 0.090, 0.120), vec3(0.72, 0.77, 0.82), uDay);
-  cloudCol = mix(cloudCol, uSunColor * 0.22, 0.30 * uDay);
-  cloudCol *= 0.86 + 0.24 * shade;
+  float thickness = smoothstep(0.34, 0.78, nmix);
+  vec3 cloudShadow = mix(vec3(0.045, 0.058, 0.082), vec3(0.25, 0.30, 0.36), uDay);
+  vec3 cloudLight = mix(vec3(0.15, 0.19, 0.26), vec3(0.80, 0.83, 0.85), uDay);
+  cloudLight = mix(cloudLight, uSunColor * 0.24, 0.25 * uDay);
+  vec3 cloudCol = mix(cloudLight, cloudShadow, thickness * (0.38 + 0.34 * uOvercast));
+  cloudCol *= 0.84 + 0.28 * shade;
   float sunNear = pow(max(dot(dir, uSunDir), 0.0), 10.0);
-  cloudCol += uSunColor * sunNear * 0.16 * uDay;
-  col = mix(col, cloudCol, cov * (0.20 + 0.48 * uOvercast) * smoothstep(0.015, 0.10, uOvercast));
+  float silver = cov * (1.0 - cov) * 4.0;
+  cloudCol += uSunColor * (sunNear * 0.11 + silver * pow(sunAmt, 16.0) * 0.20) * uDay;
+  col = mix(col, cloudCol, cov * (0.24 + 0.54 * uOvercast) * smoothstep(0.015, 0.10, uOvercast));
 
   /* high thin cirrus catches the last light above the skyline */
   float cir = smoothstep(0.54, 0.82, fbm2(vec2(cuv.x * 1.4, cuv.y * 4.2) + vec2(uTime * 0.002, 9.0)));
   float cband2 = smoothstep(0.16, 0.30, y) * (1.0 - smoothstep(0.72, 0.98, y));
   vec3 cirCol = mix(vec3(0.45, 0.54, 0.66), vec3(0.93, 0.86, 0.78), uTwilight * 0.55);
-  col += cirCol * cir * cband2 * (0.035 + 0.10 * uDay) * (0.4 + 0.6 * uOvercast);
+  col += cirCol * cir * cband2 * (0.035 + 0.10 * uDay) * (0.15 + 0.85 * uOvercast);
 
   col = mix(col, uFogColor, smoothstep(0.18, 0.0, abs(y)) * 0.24);
+  col += vec3(0.32, 0.43, 0.68) * uLightning * (0.15 + 0.85 * uOvercast);
   outColor = vec4(max(col, 0.0), 1.0);
 }`;
 
@@ -1775,6 +1850,7 @@ uniform vec3 uSunColor;
 uniform float uDay;
 uniform vec3 uSunDir;
 uniform vec3 uFogColor;
+uniform float uLightning;
 out vec4 outColor;
 
 float hash21(vec2 p) {
@@ -1795,10 +1871,11 @@ float fbm2(vec2 p) {
   return v;
 }
 void main(){
-  float r = length(vUv);
   float n = fbm2(vUv * 2.35 + vec2(vSeed * 7.3, vSeed * 3.1) + vec2(uTime * 0.008, 0.0));
   float n2 = fbm2(vUv * 5.5 - vec2(vSeed * 2.0, 0.0) - vec2(uTime * 0.006, 0.0));
-  float mask = smoothstep(1.02, 0.2, r + (n - 0.5) * 0.72);
+  vec2 q = vUv + vec2(n2 - 0.5, n - 0.5) * 0.13;
+  float r = length(q * vec2(1.0, 1.06));
+  float mask = 1.0 - smoothstep(0.20, 1.02, r + (n - 0.5) * 0.72);
   float alpha = mask * (0.34 + 0.56 * n2) * vAlpha;
   if (alpha < 0.008) discard;
   if (vLayer > 2.5) {
@@ -1815,6 +1892,10 @@ void main(){
   col += uSunColor * pow(max(0.0, 1.0 - r), 5.0) * 0.10 * (0.12 + 0.88 * uDay);
   col += vec3(0.18, 0.10, 0.045) * (1.0 - uDay) * pow(max(0.0, 1.0 - r), 2.2) * 0.55;
   col += vec3(0.012, 0.018, 0.030) * pow(top, 1.6);
+  float flatBase = 1.0 - smoothstep(-0.86, -0.12, vUv.y);
+  col *= 1.0 - flatBase * 0.17;
+  col += uSunColor * pow(max(0.0, 1.0 - r), 2.0) * 0.055 * uDay;
+  col += vec3(0.36, 0.46, 0.68) * uLightning * (0.25 + 0.75 * n2);
   col *= 0.86 + 0.22 * n;
   outColor = vec4(col, alpha);
 }`;
@@ -1827,7 +1908,7 @@ layout(location=2) in float aSpeed;
 uniform mat4 uVP;
 uniform float uTime;
 uniform float uRain;
-uniform float uWind;
+uniform vec2 uWind;
 uniform vec3 uCamPos;
 uniform vec2 uRes;
 uniform float uScale;
@@ -1835,11 +1916,11 @@ out float vAlpha;
 out vec2 vUv;
 void main(){
   float fall = fract(aSeed.w + uTime * aSpeed * (0.55 + uRain * 0.85));
-  float y = aSeed.z - fall * 44.0;
-  float x = aSeed.x + uWind * fall * 1.5;
-  vec3 p = vec3(x, y, aSeed.y);
-  vec3 vel = normalize(vec3(uWind * 1.10 + 0.040, -1.0, 0.0));
-  float len = 0.22 + 0.20 * clamp(aSpeed, 0.0, 1.6);
+  float y = uCamPos.y + 24.0 - fall * 64.0;
+  vec2 gust = uWind * (0.82 + 0.18 * sin(uTime * 0.73 + aSeed.w * 19.0));
+  vec3 p = vec3(uCamPos.x + aSeed.x + gust.x * fall * 7.0, y, uCamPos.z + aSeed.y + gust.y * fall * 7.0);
+  vec3 vel = normalize(vec3(gust.x * 0.22, -1.0, gust.y * 0.22));
+  float len = (0.20 + 0.25 * clamp(aSpeed, 0.0, 1.6)) * (0.72 + 0.55 * uRain);
   vec4 c1 = uVP * vec4(p, 1.0);
   vec4 c2 = uVP * vec4(p + vel * len, 1.0);
   vec2 s1 = c1.xy / max(c1.w, 0.001);
@@ -1855,7 +1936,7 @@ void main(){
   clip.xy += nrm * (aCorner.x * width * 2.0 / max(uRes.x, 1.0)) * clip.w;
   vUv = aCorner;
   float edge = min(smoothstep(0.0, 0.07, fall), smoothstep(1.0, 0.90, fall));
-  vAlpha = uRain * edge * (1.0 - smoothstep(90.0, 150.0, dist)) * (0.72 + 0.28 * clamp(aSpeed, 0.0, 1.6));
+  vAlpha = uRain * edge * smoothstep(0.25, 2.6, dist) * (1.0 - smoothstep(90.0, 150.0, dist)) * (0.58 + 0.34 * clamp(aSpeed, 0.0, 1.6));
   gl_Position = clip;
 }`;
 
@@ -1912,7 +1993,7 @@ layout(location=2) in float aSize;
 uniform mat4 uVP;
 uniform float uTime;
 uniform float uSnow;
-uniform float uWind;
+uniform vec2 uWind;
 uniform vec3 uCamPos;
 uniform vec2 uRes;
 out vec2 vUv;
@@ -1921,8 +2002,8 @@ void main(){
   float spd = 0.55 + aSize * 0.90;
   float fall = fract(aSeed.w + uTime * 0.019 * spd);
   float y = aSeed.z - fall * 44.0;
-  float sway = sin(uTime * 0.55 + aSeed.w * 31.0) * (1.0 + 2.4 * aSize) + uWind * fall * 12.0;
-  vec3 p = vec3(uCamPos.x + aSeed.x + sway, y, uCamPos.z + aSeed.y + cos(uTime * 0.47 + aSeed.w * 19.0) * 0.8);
+  float sway = sin(uTime * 0.55 + aSeed.w * 31.0) * (1.0 + 2.4 * aSize);
+  vec3 p = vec3(uCamPos.x + aSeed.x + sway + uWind.x * fall * 12.0, y, uCamPos.z + aSeed.y + cos(uTime * 0.47 + aSeed.w * 19.0) * 0.8 + uWind.y * fall * 12.0);
   vec4 clip = uVP * vec4(p, 1.0);
   float dist = length(uCamPos - p);
   float size = 0.15 + 0.22 * aSize;
@@ -2149,14 +2230,17 @@ void main(){
       depth: true,
       stencil: false,
       powerPreference: "high-performance",
-      preserveDrawingBuffer: true
+      preserveDrawingBuffer: false
     });
     if (!gl) throw new Error("无法创建 WebGL2 上下文");
     this.gl = gl;
     this.lightVP = mat4();
     this.carModels = [];
     this.carStates = (this.world.cars || []).map(c => ({ travel: c.phase * 64, speed: c.speed }));
-    this.signal = this._signalState(0);
+        this.signal = this._signalState(0);
+    this.reducedMotion = !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    this.nextFlash = 8.0;
+    this.lightning = 0;
     this.lastVP = this.lastVP || mat4();
     this.hdr = !!gl.getExtension("EXT_color_buffer_float");
     gl.getExtension("OES_texture_float_linear");
@@ -2176,16 +2260,16 @@ void main(){
     this.U = {
       scene: uniformMap(gl, this.P.scene, [
         "uVP", "uModel", "uTime", "uWater", "uCamPos", "uSunDir", "uSunColor", "uSkyAmb", "uGroundAmb",
-        "uFogColor", "uMoonColor", "uFogDen", "uGroundFog", "uWet", "uSnow", "uEmissive", "uRough", "uMetal", "uAlpha", "uDay", "uDetail", "uReflect", "uWindowTint",
-        "uLampCount", "uLampPos[0]", "uLampColor[0]", "uLampPower[0]", "uShadow", "uLightVP", "uShadowOn"
+        "uFogColor", "uMoonColor", "uFogDen", "uGroundFog", "uWet", "uRain", "uSnow", "uEmissive", "uRough", "uMetal", "uAlpha", "uDay", "uDetail", "uReflect", "uWindowTint",
+        "uLightning", "uReflectionTex", "uReflectionVP", "uReflectionAvailable", "uLampCount", "uLampPos[0]", "uLampColor[0]", "uLampPower[0]", "uShadow", "uLightVP", "uShadowOn"
       ]),
       shadow: uniformMap(gl, this.P.shadow, ["uLightVP"]),
       sky: uniformMap(gl, this.P.sky, [
         "uCamPos", "uCamFwd", "uCamRight", "uCamUp", "uAspect", "uTanHalf", "uTime", "uDay", "uTwilight",
         "uSunDir", "uMoonDir", "uSunColor", "uZenithDay", "uHorizonDay", "uZenithNight", "uHorizonNight",
-        "uFogColor", "uUV", "uOvercast"
+        "uFogColor", "uUV", "uOvercast", "uLightning"
       ]),
-      cloud: uniformMap(gl, this.P.cloud, ["uVP", "uCamRight", "uCamUp", "uLow", "uMid", "uHigh", "uSea", "uTime", "uCloudLit", "uCloudShade", "uSunColor", "uDay", "uSunDir", "uFogColor"]),
+      cloud: uniformMap(gl, this.P.cloud, ["uVP", "uCamRight", "uCamUp", "uLow", "uMid", "uHigh", "uSea", "uTime", "uCloudLit", "uCloudShade", "uSunColor", "uDay", "uSunDir", "uFogColor", "uLightning"]),
       rain: uniformMap(gl, this.P.rain, ["uVP", "uTime", "uRain", "uWind", "uCamPos", "uRes", "uScale"]),
       snow: uniformMap(gl, this.P.snow, ["uVP", "uTime", "uSnow", "uWind", "uCamPos", "uRes"]),
       ripple: uniformMap(gl, this.P.ripple, ["uVP", "uTime", "uRain"]),
@@ -2478,9 +2562,20 @@ void main(){
     const bloomB = makeTex(bw, bh);
     const bloomFA = makeFBO(bloomA);
     const bloomFB = makeFBO(bloomB);
+    const reflectionScale = this.cssW < 620 ? 0.35 : 0.50;
+    const rw = Math.max(2, Math.min(720, Math.floor(w * reflectionScale)));
+    const rh = Math.max(2, Math.min(500, Math.floor(h * reflectionScale)));
+    const reflectionTex = makeTex(rw, rh);
+    const reflectionFBO = makeFBO(reflectionTex);
+    const reflectionDepth = gl.createRenderbuffer();
+    gl.bindRenderbuffer(gl.RENDERBUFFER, reflectionDepth);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, rw, rh);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, reflectionDepth);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error("湿地反射帧缓冲创建失败");
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.bindRenderbuffer(gl.RENDERBUFFER, null);
-    this.targets = { w, h, bw, bh, sceneTex, sceneFBO, depth, bloomA, bloomB, bloomFA, bloomFB };
+    this.targets = { w, h, bw, bh, sceneTex, sceneFBO, depth, bloomA, bloomB, bloomFA, bloomFB, rw, rh, reflectionTex, reflectionFBO, reflectionDepth };
+    this.reflectionReady = false;
   };
 
   WS.prototype._destroyTargets = function () {
@@ -2493,6 +2588,9 @@ void main(){
     gl.deleteTexture(t.bloomB);
     gl.deleteFramebuffer(t.bloomFA);
     gl.deleteFramebuffer(t.bloomFB);
+    gl.deleteTexture(t.reflectionTex);
+    gl.deleteFramebuffer(t.reflectionFBO);
+    gl.deleteRenderbuffer(t.reflectionDepth);
     this.targets = null;
   };
 
@@ -2500,9 +2598,13 @@ void main(){
     const canvas = this.canvas;
     const cw = Math.max(1, canvas.clientWidth || window.innerWidth);
     const ch = Math.max(1, canvas.clientHeight || window.innerHeight);
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.75);
+    const wasNarrow = this.cssW / Math.max(1, this.cssH) < 0.72;
+    const pixelCap = (cw < 620 ? 1450000 : 2600000) * (this.quality.pixelScale || 1);
+    const dpr = Math.min(window.devicePixelRatio || 1, cw < 620 ? 1.55 : 1.60, Math.sqrt(pixelCap / (cw * ch)));
     this.cssW = cw;
     this.cssH = ch;
+    const isNarrow = cw / Math.max(1, ch) < 0.72;
+    if (wasNarrow !== isNarrow && this.ready) setTimeout(() => this.setView(this.view), 0);
     const w = Math.max(1, Math.floor(cw * dpr));
     const h = Math.max(1, Math.floor(ch * dpr));
     if (w === this.width && h === this.height && this.targets) return;
@@ -2735,7 +2837,7 @@ void main(){
     ortho(lightProj, -34.0, 34.0, -34.0, 34.0, 1.0, 112);
     m4mul(this.lightVP, lightProj, lightView);
 
-    const fogDen = DBG.has("nofog") ? 0 : 0.0032 + cloudFrac * 0.0018 + this.fx.rain * 0.006 + this.fx.snow * 0.004 + (1 - day) * 0.0012;
+    const fogDen = DBG.has("nofog") ? 0 : 0.0032 + cloudFrac * 0.0018 + this.fx.rain * 0.0052 + this.fx.snow * 0.004 + this.fx.fog * 0.006 + (1 - day) * 0.0012;
     const exposure = 0.94 + (1 - day) * 0.78 + (1 - lightK) * 0.05;
     const overcast = clamp(Math.max(cloudFrac, this.fx.rain * 0.75), 0, 1);
 
@@ -2747,7 +2849,7 @@ void main(){
       low = cloudFrac * 0.46; mid = cloudFrac * 0.30; high = cloudFrac * 0.24;
     }
 
-    const groundFog = 0.08 + this.fx.rain * 0.80 + this.fx.snow * 0.55 + (1 - day) * 0.15;
+    const groundFog = 0.06 + this.fx.rain * 0.66 + this.fx.snow * 0.50 + this.fx.fog * 1.20 + (1 - day) * 0.12;
     this.sun = {
       alt, day, twilight, skySunDir: sp.dir, moonDir, lightDir, lightColor, shadowOn,
       skySunColor, zenithDay, horizonDay, zenithNight, horizonNight,
@@ -2773,10 +2875,12 @@ void main(){
     gl.uniform3fv(U.uMoonColor, s.moonColor);
     gl.uniform1f(U.uFogDen, s.fogDen);
     gl.uniform1f(U.uWet, this.fx.wet);
+    gl.uniform1f(U.uRain, this.fx.rain);
     gl.uniform1f(U.uSnow, Math.max(this.fx.snow * 0.80, this.snowCover || 0));
     gl.uniform1f(U.uGroundFog, s.groundFog || 0);
     gl.uniform1f(U.uAlpha, 1.0);
     gl.uniform1f(U.uDay, s.day);
+    gl.uniform1f(U.uLightning, this.lightning || 0);
     gl.uniform1i(U.uLampCount, 4);
     gl.uniformMatrix4fv(U.uLightVP, false, this.lightVP);
     gl.uniform1f(U.uShadowOn, s.shadowOnValue);
@@ -2796,6 +2900,11 @@ void main(){
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.shadow.tex);
     gl.uniform1i(U.uShadow, 1);
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, this.targets ? this.targets.reflectionTex : null);
+    gl.uniform1i(U.uReflectionTex, 2);
+    gl.uniformMatrix4fv(U.uReflectionVP, false, this.reflectionVP || M_IDENT);
+    gl.uniform1f(U.uReflectionAvailable, this.reflectionReady ? clamp(this.fx.wet * 1.3, 0, 1) : 0);
     gl.activeTexture(gl.TEXTURE0);
   };
 
@@ -2821,6 +2930,7 @@ void main(){
     gl.uniform3fv(U.uFogColor, s.fogColor);
     gl.uniform1f(U.uUV, clamp((Number(this.env?.uv) || 0) / 11, 0, 1));
     gl.uniform1f(U.uOvercast, s.overcast);
+    gl.uniform1f(U.uLightning, this.lightning || 0);
   };
 
   WS.prototype._drawBatch = function (batch, water) {
@@ -2840,6 +2950,53 @@ void main(){
     gl.drawArrays(gl.TRIANGLES, 0, batch.count);
   };
 
+  WS.prototype._renderReflection = function () {
+    const gl = this.gl, T = this.targets;
+    if (!T || DBG.has("noreflect") || this.fx.wet < 0.07 || this.fx.snow > 0.12) {
+      this.reflectionReady = false;
+      return;
+    }
+    this.reflectionTick = (this.reflectionTick || 0) + 1;
+    const interval = this.quality.reflectionInterval || (this.cssW < 620 ? 3 : 2);
+    if (this.reflectionReady && this.reflectionTick % interval !== 0) return;
+    const plane = 0.035;
+    const eye = [this.cameraPos[0], plane * 2 - this.cameraPos[1], this.cameraPos[2]];
+    const target = [this.cam.tx, plane * 2 - this.cam.ty, this.cam.tz];
+    const up = [this.camUp[0], -this.camUp[1], this.camUp[2]];
+    const view = mat4();
+    look(view, eye, target, up);
+    const vp = mat4();
+    m4mul(vp, this.lastProj, view);
+    this.reflectionVP = vp;
+    const oldVP = this.lastVP, oldEye = this.cameraPos;
+    this.lastVP = vp;
+    this.cameraPos = eye;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, T.reflectionFBO);
+    gl.viewport(0, 0, T.rw, T.rh);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+    const fc = this.sun.fogColor;
+    gl.clearColor(fc[0] * 0.58, fc[1] * 0.62, fc[2] * 0.68, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    this._sceneUniforms();
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.uniform1f(this.U.scene.uReflectionAvailable, 0);
+    gl.activeTexture(gl.TEXTURE0);
+    const lightBatch = this.batches.find(b => b.name === "light");
+    if (lightBatch) lightBatch.mat.emissive = 0.05 + 2.55 * (1 - this.sun.day);
+    const carLightEmissive = 0.20 + 2.20 * (1 - this.sun.day);
+    for (const b of this.batches) if (b.carLight) b.mat.emissive = carLightEmissive;
+    for (const b of this.batches) {
+      if (b.hidden || b.name === "terrain" || b.name === "water" || b.name === "uv" || b.name === "glass") continue;
+      this._drawBatch(b, false);
+    }
+    this.lastVP = oldVP;
+    this.cameraPos = oldEye;
+    this.reflectionReady = true;
+  };
+
   /* ------------------------------ draw ------------------------------- */
   WS.prototype._draw = function () {
     const gl = this.gl, T = this.targets, s = this.sun;
@@ -2848,7 +3005,9 @@ void main(){
     gl.disable(gl.CULL_FACE);
 
     /* shadow pass */
-    if (s.shadowOn) {
+    const shadowDue = this.lastShadowTime == null || this.time - this.lastShadowTime > 0.75;
+    if (s.shadowOn && shadowDue) {
+      this.lastShadowTime = this.time;
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadow.fbo);
       gl.viewport(0, 0, this.shadow.size, this.shadow.size);
       gl.enable(gl.DEPTH_TEST);
@@ -2864,6 +3023,8 @@ void main(){
         gl.drawArrays(gl.TRIANGLES, 0, b.count);
       }
     }
+
+    this._renderReflection();
 
     /* scene pass */
     gl.bindFramebuffer(gl.FRAMEBUFFER, T.sceneFBO);
@@ -2914,7 +3075,7 @@ void main(){
     gl.uniform1f(cu.uLow, cov.low);
     gl.uniform1f(cu.uMid, cov.mid);
     gl.uniform1f(cu.uHigh, cov.high);
-    const fogCoverage = clamp(this.fx.rain * 0.92 + this.fx.snow * 0.82 - 0.03, 0, 1);
+    const fogCoverage = clamp(Math.max(this.fx.fog, this.fx.rain * 0.82 + this.fx.snow * 0.72 - 0.03), 0, 1);
     gl.uniform1f(cu.uSea, fogCoverage);
     gl.uniform3fv(cu.uSunDir, s.lightDir);
     gl.uniform3fv(cu.uFogColor, s.fogColor);
@@ -2923,6 +3084,7 @@ void main(){
     gl.uniform3fv(cu.uCloudShade, s.cloudShade);
     gl.uniform3fv(cu.uSunColor, s.skySunColor);
     gl.uniform1f(cu.uDay, s.day);
+    gl.uniform1f(cu.uLightning, this.lightning || 0);
     gl.bindVertexArray(this.cloud.vao);
     gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.cloud.count);
 
@@ -2931,13 +3093,15 @@ void main(){
       const rn = Math.min(this.rain.count, Math.floor(this.rain.count * clamp(0.10 + 0.84 * Math.pow(this.fx.rain, 0.62), 0, 1)));
       if (rn > 0) {
         const windRad = (Number(this.env?.windDir) || 0) * D2R;
-        const wind = clamp((Number(this.env?.windSpeed) || 0) / 22, 0, 1.2) * Math.sin(windRad);
+        const windStrength = clamp((Number(this.env?.windSpeed) || 0) / 22, 0, 1.2);
+        const windX = Math.sin(windRad) * windStrength;
+        const windZ = Math.cos(windRad) * windStrength;
         gl.useProgram(this.P.rain);
         const ru = this.U.rain;
         gl.uniformMatrix4fv(ru.uVP, false, this.lastVP);
         gl.uniform1f(ru.uTime, this.time);
         gl.uniform1f(ru.uRain, this.fx.rain);
-        gl.uniform1f(ru.uWind, wind);
+        gl.uniform2f(ru.uWind, windX, windZ);
         gl.uniform3fv(ru.uCamPos, this.cameraPos);
         gl.uniform2f(ru.uRes, gl.drawingBufferWidth, gl.drawingBufferHeight);
         gl.uniform1f(ru.uScale, clamp(this.pixelRatio, 1, 2));
@@ -2951,13 +3115,15 @@ void main(){
       const sn = Math.min(this.snow.count, Math.floor(this.snow.count * clamp(this.fx.snow * 0.94, 0, 1)));
       if (sn > 0) {
         const windRadS = (Number(this.env?.windDir) || 0) * D2R;
-        const windS = clamp((Number(this.env?.windSpeed) || 0) / 16, 0, 1.1) * Math.sin(windRadS);
+        const windStrengthS = clamp((Number(this.env?.windSpeed) || 0) / 16, 0, 1.1);
+        const windSX = Math.sin(windRadS) * windStrengthS;
+        const windSZ = Math.cos(windRadS) * windStrengthS;
         gl.useProgram(this.P.snow);
         const su = this.U.snow;
         gl.uniformMatrix4fv(su.uVP, false, this.lastVP);
         gl.uniform1f(su.uTime, this.time);
         gl.uniform1f(su.uSnow, this.fx.snow);
-        gl.uniform1f(su.uWind, windS);
+        gl.uniform2f(su.uWind, windSX, windSZ);
         gl.uniform3fv(su.uCamPos, this.cameraPos);
         gl.uniform2f(su.uRes, gl.drawingBufferWidth, gl.drawingBufferHeight);
         gl.bindVertexArray(this.snow.vao);
@@ -3037,7 +3203,7 @@ void main(){
     gl.uniform1f(this.U.comp.uBloomAmt, DBG.has("nobloom") ? 0 : 0.44);
     gl.uniform1f(this.U.comp.uExposure, s.exposure);
     gl.uniform1f(this.U.comp.uVignette, 0.38);
-    gl.uniform1f(this.U.comp.uGrain, 0.022);
+    gl.uniform1f(this.U.comp.uGrain, 0.015);
     gl.uniform1f(this.U.comp.uTime, this.time);
     gl.uniform2f(this.U.comp.uTexel, 1.0 / T.w, 1.0 / T.h);
     gl.uniform1f(this.U.comp.uSnow, this.fx.snow);
@@ -3118,6 +3284,7 @@ void main(){
     const kSlow = 1 - Math.exp(-d * 0.62);
     f.rain += (t.rain - f.rain) * kFast;
     f.cloud += (t.cloud - f.cloud) * kMed;
+    f.fog += (t.fog - f.fog) * kMed;
     f.uv += (t.uv - f.uv) * kFast;
     f.light += (t.light - f.light) * kFast;
     f.wet += (t.wet - f.wet) * kSlow;
@@ -3125,14 +3292,20 @@ void main(){
     const snowTarget = t.snow > 0.02 ? clamp(0.28 + t.snow * 0.72, 0, 1) : 0;
     const snowK = t.snow > (this.snowCover || 0) ? 0.10 : 0.015;
     this.snowCover = (this.snowCover || 0) + (snowTarget - (this.snowCover || 0)) * (1 - Math.exp(-d * snowK));
+        const stormActive = !!(this.env && this.env.storm) && !this.reducedMotion;
+    if (stormActive && this.time >= (this.nextFlash || 0)) {
+      this.lightning = 0.72;
+      this.nextFlash = this.time + 6.0 + Math.random() * 11.0;
+    }
+    this.lightning = Math.max(0, (this.lightning || 0) - d * 4.8);
     this._updateSun(now);
     this._updateCars(d);
     this._updateCamera(d, now);
     this._draw();
   };
 })();
-
 </script>
+<!-- weather-app.js -->
 <script>
 "use strict";
 /* =========================================================================
@@ -3195,14 +3368,13 @@ void main(){
   };
 
   let scene = null;
-  let lensRain = null;
   let dropLayer = null;
   let markerEls = {};
   let toastTimer = 0;
   let searchTimer = 0;
   let searchSeq = 0;
   let lastFrame = 0;
-  let fpsSample = { t: 0, n: 0 };
+  const perf = { ema: 16.7, frames: 0, lastAdjust: 0, scale: 1, fps: 60, sampleStart: performance.now() };
 
   /* ------------------------------------------------------------------ */
   /* helpers                                                             */
@@ -3531,13 +3703,13 @@ void main(){
       const t = new Date(base.getTime() + i * 3600 * 1000);
       times.push(isoLocal(t));
     }
-    const k = kind === "snow" ? "snow" : kind === "day" ? "day" : kind === "night" ? "night" : "rain";
+    const k = ["snow", "day", "night", "fog", "storm"].includes(kind) ? kind : "rain";
     const rainCurve = [5.8, 6.4, 5.1, 3.6, 2.1, 1.2, 0.6, 0.3, 0.2, 0.1, 0.1, 0, 0, 0, 0, 0, 0, 0, 0.2, 0.5, 0.9, 1.4, 1.1, 0.7, 0.4, 0.2, 0.1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     const tempCurve = [18.4, 18.1, 17.8, 17.5, 17.2, 17.0, 16.9, 17.2, 18.0, 19.1, 20.2, 21.2, 22.1, 22.8, 23.2, 23.4, 23.1, 22.5, 21.8, 21.0, 20.2, 19.5, 19.0, 18.6, 18.2, 17.9, 17.6, 17.3, 17.0, 16.8, 16.6, 16.5, 16.8, 17.4, 18.2, 19.0, 19.8, 20.5, 21.0, 21.4, 21.6, 21.4, 20.9, 20.2, 19.5, 18.9, 18.4, 18.0];
     const isNight = k === "night";
     const snowy = k === "snow";
-    const rain = times.map((t, i) => (k === "rain" || snowy ? rainCurve[i] * (snowy ? 0.52 : 1) : 0));
-    const cloudBase = k === "rain" || snowy ? 94 : k === "night" ? 14 : 38;
+    const rain = times.map((t, i) => (k === "rain" || k === "storm" || snowy ? rainCurve[i] * (snowy ? 0.52 : k === "storm" ? 1.65 : 1) : 0));
+    const cloudBase = k === "rain" || k === "storm" || k === "fog" || snowy ? 94 : k === "night" ? 14 : 38;
     const cloud = times.map((t, i) => clamp(cloudBase + Math.sin(i * 0.42) * (k === "rain" || snowy ? 5 : 12) + (i < 7 && (k === "rain" || snowy) ? 4 : 0), 0, 100));
     const cloudLow = cloud.map(v => clamp(v * (k === "rain" ? 0.82 : 0.34), 0, 100));
     const cloudMid = cloud.map((v, i) => clamp(v * 0.55 + Math.sin(i * 0.7) * 7, 0, 100));
@@ -3557,9 +3729,9 @@ void main(){
       return Math.max(0, daylight(h) * (k === "day" ? 880 : k === "snow" ? 170 : 310) * (1 - cloud[i] / 190));
     });
     const idx = 0;
-    const code = k === "rain" ? 63 : k === "snow" ? 73 : k === "day" ? 2 : 0;
+    const code = k === "rain" ? 63 : k === "storm" ? 95 : k === "fog" ? 45 : k === "snow" ? 73 : k === "day" ? 2 : 0;
     const info = weatherInfo(code);
-    const rainRate = k === "rain" || snowy ? rain[idx] : 0;
+    const rainRate = k === "rain" || k === "storm" || snowy ? rain[idx] : 0;
     const env = {
       temp: k === "rain" ? 18.4 : k === "snow" ? -3.4 : k === "night" ? 16.1 : 22.6,
       apparent: k === "rain" ? 17.6 : k === "snow" ? -7.1 : k === "night" ? 15.2 : 22.1,
@@ -3581,13 +3753,13 @@ void main(){
       condition: info.zh,
       conditionEn: info.en,
       group: info.group,
-      storm: false,
+      storm: k === "storm",
       snow: snowy,
-      windSpeed: k === "rain" ? 3.4 : k === "snow" ? 4.1 : 1.8,
+      windSpeed: k === "storm" ? 8.5 : k === "rain" ? 3.4 : k === "snow" ? 4.1 : k === "fog" ? 0.8 : 1.8,
       windDir: 135,
       windGust: k === "rain" ? 5.2 : k === "snow" ? 6.4 : 3.1,
       pressure: 1008,
-      visibility: k === "rain" ? 4200 : k === "snow" ? 2600 : 18000,
+      visibility: k === "fog" ? 650 : k === "storm" ? 3200 : k === "rain" ? 4200 : k === "snow" ? 2600 : 18000,
       sunrise: times[0].slice(0, 11) + "06:11",
       sunset: times[0].slice(0, 11) + "17:42"
     };
@@ -4173,8 +4345,19 @@ void main(){
     if (state.labels) updateMarkers();
   }
 
+  function setImmersive(on) {
+    document.body.classList.toggle("immersive", !!on);
+    const hud = $("#hud");
+    if (hud) { hud.classList.toggle("hidden", !!on); hud.setAttribute("aria-hidden", on ? "true" : "false"); }
+    const btn = $("#immersiveBtn");
+    if (btn) btn.classList.toggle("on", !!on);
+  }
   function bindUI() {
     buildMarkers();
+    const immersiveBtn = $("#immersiveBtn");
+    if (immersiveBtn) immersiveBtn.addEventListener("click", () => setImmersive(true));
+    const exitImmersive = $("#exitImmersive");
+    if (exitImmersive) exitImmersive.addEventListener("click", () => setImmersive(false));
     const input = $("#cityInput");
     if (input) {
       const searchWrap = input.closest(".search-wrap");
@@ -4258,6 +4441,8 @@ void main(){
         toggleLabels();
       } else if (ev.key === "r" || ev.key === "R") {
         setView(0);
+      } else if (ev.key === "h" || ev.key === "H") {
+        setImmersive(!document.body.classList.contains("immersive"));
       }
     });
     setTimeout(() => {
@@ -4270,173 +4455,10 @@ void main(){
   /* ------------------------------------------------------------------ */
   /* fullscreen rain droplets on glass                                   */
   /* ------------------------------------------------------------------ */
-  function makeLensSprite() {
-    const size = 64, c = document.createElement("canvas");
-    c.width = c.height = size;
-    const g = c.getContext("2d"), r = size / 2;
-    const grd = g.createRadialGradient(r, r, r * 0.10, r, r, r * 0.94);
-    grd.addColorStop(0.00, "rgba(190,225,255,0.06)");
-    grd.addColorStop(0.52, "rgba(160,205,240,0.035)");
-    grd.addColorStop(0.74, "rgba(175,220,250,0.10)");
-    grd.addColorStop(0.87, "rgba(205,236,255,0.28)");
-    grd.addColorStop(0.95, "rgba(238,250,255,0.40)");
-    grd.addColorStop(1.00, "rgba(255,255,255,0)");
-    g.beginPath(); g.arc(r, r, r * 0.94, 0, Math.PI * 2); g.fillStyle = grd; g.fill();
-    g.strokeStyle = "rgba(235,250,255,0.44)";
-    g.lineWidth = 1.5;
-    g.beginPath(); g.arc(r, r, r * 0.72, Math.PI * 1.03, Math.PI * 1.67); g.stroke();
-    g.fillStyle = "rgba(255,255,255,0.66)";
-    g.beginPath(); g.ellipse(r * 0.64, r * 0.58, r * 0.060, r * 0.095, -0.55, 0, Math.PI * 2); g.fill();
-    return c;
-  }
-
-  class LensRain {
-    constructor(canvas) {
-      this.canvas = canvas;
-      this.ctx = canvas.getContext("2d");
-      this.drops = [];
-      this.level = 0;
-      this.time = 0;
-      this.err = '';
-      this.sprite = makeLensSprite();
-      this.sceneCanvas = document.querySelector('#gl');
-      this.sceneCache = document.createElement("canvas");
-      this.sceneCache.width = 480; this.sceneCache.height = 300;
-      this.sceneCtx = this.sceneCache.getContext("2d", { alpha: false });
-      this.staticLayer = null;
-      this.w = 0; this.h = 0; this.dpr = 1;
-      this.acc = 0;
-      this.resize = () => this.layout();
-      window.addEventListener("resize", this.resize);
-      this.layout();
-    }
-    layout() {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      this.w = window.innerWidth; this.h = window.innerHeight; this.dpr = dpr;
-      this.canvas.width = Math.max(1, Math.floor(this.w * dpr));
-      this.canvas.height = Math.max(1, Math.floor(this.h * dpr));
-      this.canvas.style.width = this.w + "px";
-      this.canvas.style.height = this.h + "px";
-      this.resetDrops();
-      this.buildStatic();
-    }
-    buildStatic() {
-      const c = document.createElement('canvas');
-      c.width = Math.max(1, Math.floor(this.w * this.dpr));
-      c.height = Math.max(1, Math.floor(this.h * this.dpr));
-      const g = c.getContext('2d');
-      g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-      const n = this.w < 620 ? 90 : 190;
-      for (let i = 0; i < n; i++) {
-        const r = 1.2 + Math.random() * 3.8;
-        const x = Math.random() * this.w, y = Math.random() * this.h;
-        g.globalAlpha = 0.24 + Math.random() * 0.45;
-        g.drawImage(this.sprite, x - r, y - r, r * 2, r * 2);
-      }
-      this.staticLayer = c;
-    }
-    drawBigDrop(ctx, d) {
-      const r = d.r, x = d.x, y = d.y, sc = this.sceneCache;
-      if (!sc || !sc.width) return;
-      const pad = r * 1.18;
-      const sx = Math.min(Math.max(0, (x - pad) / this.w * sc.width), Math.max(0, sc.width - 2));
-      const sy = Math.min(Math.max(0, (y - pad) / this.h * sc.height), Math.max(0, sc.height - 2));
-      const sw = Math.max(1, Math.min(sc.width - sx, pad * 2 / this.w * sc.width));
-      const sh = Math.max(1, Math.min(sc.height - sy, pad * 2 / this.h * sc.height));
-      ctx.save();
-      ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.clip();
-      ctx.globalAlpha = d.alpha * this.level * 0.94;
-      ctx.translate(x, y); ctx.scale(-1.03, 1.03); ctx.translate(-x, -y);
-      ctx.drawImage(sc, sx, sy, sw, sh, x - pad, y - pad, pad * 2, pad * 2);
-      ctx.restore();
-      ctx.save();
-      ctx.globalAlpha = d.alpha * this.level;
-      const g = ctx.createRadialGradient(x - r * 0.30, y - r * 0.34, r * 0.06, x, y, r * 1.02);
-      g.addColorStop(0.00, 'rgba(255,255,255,0.12)');
-      g.addColorStop(0.58, 'rgba(255,255,255,0.00)');
-      g.addColorStop(0.80, 'rgba(3,10,18,0.34)');
-      g.addColorStop(0.94, 'rgba(212,240,255,0.34)');
-      g.addColorStop(1.00, 'rgba(255,255,255,0.00)');
-      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = 'rgba(255,255,255,0.72)';
-      ctx.beginPath(); ctx.ellipse(x - r * 0.30, y - r * 0.38, r * 0.20, r * 0.10, -0.55, 0, Math.PI * 2); ctx.fill();
-      ctx.restore();
-    }
-    resetDrops() {
-      const count = this.w < 620 ? 34 : 64;
-      this.drops = [];
-      for (let i = 0; i < count; i++) this.drops.push(this.makeDrop(true));
-    }
-    makeDrop(initial) {
-      const big = Math.random() < 0.34;
-      const r = big ? 8.0 + Math.random() * 8.5 : 3.2 + Math.random() * 5.4;
-      return {
-        x: Math.random() * this.w,
-        y: initial ? Math.random() * this.h : -r * 2 - Math.random() * this.h * 0.18,
-        r,
-        vy: 9 + Math.random() * 20 + r * 0.65,
-        alpha: 0.26 + Math.random() * 0.42,
-        phase: Math.random() * Math.PI * 2,
-        slip: 0.35 + Math.random() * 0.85,
-        trail: Math.random() < 0.34
-      };
-    }
-    draw(dt, env) {
-      this.time += dt;
-      const wet = env && !env.snow && Number(env.rainRate) > 0.03;
-      const target = wet ? (new URLSearchParams(location.search).has('lensfull') ? 1 : Math.min(1, 0.30 + Number(env.rainRate) / 6.5)) : 0;
-      this.level += (target - this.level) * Math.min(1, dt * 2.2);
-      this.acc += dt;
-      if (this.acc < 0.10) return;
-      const step = Math.min(0.16, this.acc);
-      this.acc = 0;
-      if (this.level < 0.012) {
-        if (this.cleared) return;
-        this.ctx.setTransform(1, 0, 0, 1, 0, 0);
-        this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
-        this.canvas.style.opacity = "0";
-        this.cleared = true;
-        return;
-      }
-      this.cleared = false;
-      this.canvas.style.opacity = "1";
-      const ctx = this.ctx;
-      ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-      ctx.clearRect(0, 0, this.w, this.h);
-      ctx.globalCompositeOperation = "source-over";
-      if (this.staticLayer) {
-        ctx.globalAlpha = this.level * 0.30;
-        ctx.drawImage(this.staticLayer, 0, 0, this.w, this.h);
-      }
-      if (this.sceneCanvas) {
-        try { this.sceneCtx.drawImage(this.sceneCanvas, 0, 0, this.sceneCache.width, this.sceneCache.height); } catch (e) {}
-      }
-      for (const d of this.drops) {
-        d.y += step * d.vy * (0.50 + this.level * 0.95);
-        d.x += Math.sin(this.time * 1.35 + d.phase) * step * 5.2 * d.slip;
-        if (d.y > this.h + d.r * 2.2) Object.assign(d, this.makeDrop(false));
-        if (d.trail) {
-          ctx.globalAlpha = d.alpha * this.level * 0.24;
-          ctx.drawImage(this.sprite, d.x - d.r * 0.48, d.y - d.r * 4.4, d.r * 0.96, d.r * 4.0);
-        }
-        ctx.globalAlpha = d.alpha * this.level;
-        if (d.r > 7.2) { try { this.drawBigDrop(ctx, d); } catch(e) {} }
-        else ctx.drawImage(this.sprite, d.x - d.r, d.y - d.r, d.r * 2, d.r * 2);
-      }
-      ctx.globalAlpha = 1;
-
-    }
-  }
-
-
   class DropletLayer {
     constructor(host) {
       this.cv = host;
       this.ctx = host.getContext("2d");
-      this.gl = document.querySelector("#gl");
-      this.scene = document.createElement("canvas");
-      this.scene.width = 480; this.scene.height = 300;
-      this.sctx = this.scene.getContext("2d");
       this.drops = [];
       this.rings = [];
       this.on = false;
@@ -4448,7 +4470,7 @@ void main(){
     }
     resize() {
       const w = Math.max(1, window.innerWidth), h = Math.max(1, window.innerHeight);
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const dpr = Math.min(1.6, window.devicePixelRatio || 1);
       this.w = w; this.h = h; this.dpr = dpr;
       this.cv.width = Math.floor(w * dpr);
       this.cv.height = Math.floor(h * dpr);
@@ -4465,12 +4487,25 @@ void main(){
       const lane = Math.floor(Math.random() * lanes);
       const x = (lane + 0.5 + (Math.random() - 0.5) * 0.82) * (this.w / lanes);
       return { x, y: initial ? Math.random() * this.h : -r * 2.5, r, kind: Math.floor(Math.random() * 2),
-        v: 10 + Math.random() * 18 + (16 - base) * 0.6, lane };
+        v: (1.1 + r * r * 0.115) * (0.78 + Math.random() * 0.44), lane, wobble: 0, age: Math.random() * 9 };
     }
-    reset(d) { const n = this.make(false); d.x=n.x; d.y=n.y; d.r=n.r; d.v=n.v; d.lane=n.lane; }
+    reset(d) { const n = this.make(false); Object.assign(d, n); }
     clear() { this.ctx.clearRect(0, 0, this.w, this.h); }
     drawDrop(ctx, d) {
       const r = Math.max(2.5, d.r);
+      if (d.v > 11 && r > 5.2) {
+        const trail = ctx.createLinearGradient(d.x, d.y - r * 2.8, d.x, d.y);
+        trail.addColorStop(0, "rgba(170,210,232,0)");
+        trail.addColorStop(1, "rgba(170,210,232,0.055)");
+        ctx.strokeStyle = trail;
+        ctx.lineWidth = Math.max(0.45, r * 0.16);
+        ctx.beginPath(); ctx.moveTo(d.x, d.y - r * 2.8); ctx.lineTo(d.x, d.y - r * 0.45); ctx.stroke();
+      }
+      ctx.save();
+      ctx.translate(d.x, d.y);
+      const wob = (d.wobble || 0) * Math.sin(d.age * 18);
+      ctx.scale(1 + wob * 0.10, 1 - wob * 0.08);
+      ctx.translate(-d.x, -d.y);
       const g = ctx.createRadialGradient(d.x - r * .26, d.y - r * .30, r * .04, d.x, d.y, r * 1.02);
       g.addColorStop(0.00, "rgba(235,248,255,0.025)");
       g.addColorStop(0.55, "rgba(140,190,220,0.018)");
@@ -4492,6 +4527,7 @@ void main(){
       hg.addColorStop(1, "rgba(245,252,255,0)");
       ctx.fillStyle = hg; ctx.beginPath(); ctx.arc(0, 0, r * .20, 0, Math.PI * 2); ctx.fill();
       ctx.restore();
+      ctx.restore();
     }
     update(dt, env) {
       const rain = Number((env && env.rainRate) || 0);
@@ -4501,17 +4537,20 @@ void main(){
       if (!show) { if (this.on) { this.on=false; this.cv.classList.remove("on"); this.clear(); } this.drops.length=0; return; }
       if (!this.on) { this.on=true; this.cv.classList.add("on"); this.acc = 0; }
       this.acc = (this.acc || 0) + dt;
-      if (this.acc < 0.09) return;
-      dt = Math.min(0.16, this.acc);
+      const mobileFrame = window.innerWidth < 620;
+      if (this.acc < (mobileFrame ? 1 / 24 : 1 / 30)) return;
+      dt = Math.min(0.08, this.acc);
       this.acc = 0;
       const mobile = window.innerWidth < 620;
-      const target = Math.round((mobile ? 9 : 14) + (mobile ? 5 : 7) * this.rain);
+      const target = Math.round((mobile ? 8 : 13) + (mobile ? 5 : 7) * this.rain);
       this.scale = Math.min(1.0, Math.max(0.65, window.innerWidth / 1600));
       while (this.drops.length < target) this.drops.push(this.make(true));
       if (this.drops.length > target) this.drops.length = target;
       for (const d of this.drops) {
-        d.y += d.v * dt * (0.55 + this.rain * 0.75);
-        d.x += Math.sin(d.y * 0.012 + d.r) * 0.15;
+        d.age += dt;
+        d.wobble = Math.max(0, (d.wobble || 0) - dt * 2.8);
+        d.y += d.v * dt * (0.62 + this.rain * 0.58);
+        d.x += Math.sin(d.y * 0.012 + d.r) * 0.09;
         if (d.y - d.r > this.h + 8) this.reset(d);
       }
       for (let i=0;i<this.drops.length;i++) for (let j=i+1;j<this.drops.length;j++) {
@@ -4519,6 +4558,7 @@ void main(){
         if (dx*dx+dy*dy < reach*reach) {
           const nr=Math.min(17*this.scale, Math.sqrt(a.r*a.r+b.r*b.r));
           a.r=nr; a.x=(a.x+b.x)*.5; a.y=Math.max(a.y,b.y);
+          a.v=1.6+nr*nr*0.13; a.wobble=1;
           this.rings.push({x:a.x,y:a.y,r:nr,t:0});
           this.drops.splice(j,1); j--;
         }
@@ -4539,25 +4579,26 @@ void main(){
       ctx.globalAlpha=1;
     }
   }
-  function updateRainLens() {
-    const el = $("#lensPhoto");
-    if (!el) return;
-    const env = state.env || {};
-    const rain = Number(env.rainRate || 0);
-    const snow = !!env.snow;
-    const show = !snow && rain > 0.03;
-    el.style.opacity = show ? Math.min(0.20, 0.055 + rain * 0.020).toFixed(3) : "0";
-    if (show) {
-      const base = Math.max(260, Math.min(560, window.innerWidth * 0.36));
-      const dens = 1.24 - 0.48 * Math.min(1, rain / 6.5);
-      const size = Math.round(base * dens);
-      if (el._lensSize !== size) { el._lensSize = size; el.style.backgroundSize = size + "px auto"; }
-    }
-  }
-
   function frame(ts) {
-    const dt = lastFrame ? Math.min(0.06, (ts - lastFrame) / 1000) : 0.016;
+    const rawDt = lastFrame ? (ts - lastFrame) / 1000 : 1 / 60;
+    const dt = Math.min(0.06, rawDt);
     lastFrame = ts;
+    if (!debugOnce && rawDt > 0 && rawDt < 0.25) {
+      perf.frames++;
+      perf.ema += (rawDt * 1000 - perf.ema) * 0.045;
+      perf.fps = Math.round(perf.frames * 1000 / Math.max(1, ts - perf.sampleStart));
+      if (perf.frames > 180 && perf.frames - perf.lastAdjust >= 120 && scene) {
+        let next = perf.scale;
+        if (perf.ema > 27) next = Math.max(0.62, perf.scale - 0.12);
+        else if (perf.ema < 17.4) next = Math.min(1, perf.scale + 0.06);
+        if (Math.abs(next - perf.scale) > 0.001) {
+          perf.scale = next;
+          scene.quality.pixelScale = next;
+          scene.quality.reflectionInterval = next < 0.78 ? 4 : (next < 0.96 ? 3 : 2);
+        }
+        perf.lastAdjust = perf.frames;
+      }
+    }
     const now = getNow();
     if (scene) {
       try {
@@ -4596,13 +4637,13 @@ void main(){
       scene.setEnvironment(null);
       scene.setView(0);
       scene.setAutoOrbit(state.autoOrbit);
+      if (params.has("metrics")) window.__atmosPerf = perf;
     } catch (e) {
       console.error(e);
       fatal(`无法初始化 WebGL2 场景：${e.message}\n\n请使用支持 WebGL2 的 Chrome / Edge / Firefox 打开。\n\n${e.stack || ""}`);
       return;
     }
     bindUI();
-    lensRain = null;
     dropLayer = new DropletLayer($("#drops"));
     const orbitButton = $("#orbitBtn");
     if (orbitButton) orbitButton.classList.toggle("on", state.autoOrbit);
@@ -4630,9 +4671,12 @@ void main(){
     }, 1500);
   }
 
-  window.addEventListener("load", init, { once: true });
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init, { once: true });
+  } else {
+    init();
+  }
 })();
-
 </script>
 </body>
 </html>
