@@ -239,6 +239,25 @@
         else this.tri(center, p1, p0, col, [0, -1, 0]);
       }
     }
+    organicDisc(cx, y, cz, r, seg, col, edgeCol, seed, aspect = 1, edgeScale = 1) {
+      const center = [cx, y, cz];
+      const radius = a => r * edgeScale * (
+        0.76
+        + 0.100 * Math.sin(a * 3.0 + seed)
+        + 0.064 * Math.sin(a * 5.0 - seed * 1.31)
+        + 0.040 * Math.sin(a * 8.0 + seed * 0.73)
+        + 0.022 * Math.sin(a * 13.0 - seed * 0.41)
+      );
+      for (let i = 0; i < seg; i++) {
+        const a0 = i / seg * Math.PI * 2, a1 = (i + 1) / seg * Math.PI * 2;
+        const r0 = radius(a0), r1 = radius(a1);
+        const p0 = [cx + Math.cos(a0) * r0, y + Math.sin(a0 * 4.0 + seed) * 0.0025,
+          cz + Math.sin(a0) * r0 * aspect];
+        const p1 = [cx + Math.cos(a1) * r1, y + Math.sin(a1 * 4.0 + seed) * 0.0025,
+          cz + Math.sin(a1) * r1 * aspect];
+        this.triC(center, p0, p1, cmul(col, 1.04), edgeCol, edgeCol, [0, 1, 0]);
+      }
+    }
     cone(cx, baseY, cz, r, h, seg, col) {
       const apex = [cx, baseY + h, cz];
       const step = Math.PI * 2 / seg;
@@ -625,7 +644,21 @@
       [1.2, 0.022, 8.4, 0.92], [-1.4, 0.022, -8.2, 0.82], [15.5, 0.022, 1.6, 0.68],
       [-17.0, 0.022, -1.5, 0.76], [1.4, 0.022, 17.0, 0.7], [-1.8, 0.022, -17.5, 0.74]
     ];
-    for (const p of puddles) water.disc(p[0], p[1], p[2], p[3], 26, PAL.water, true);
+    for (let pi = 0; pi < puddles.length; pi++) {
+      const p = puddles[pi];
+      const seed = 3.1 + pi * 2.37;
+      const aspect = 0.74 + hash2(pi * 0.91, 4.7) * 0.34;
+      water.organicDisc(p[0], 0.024, p[2], p[3], 48, PAL.water, PAL.waterEdge, seed, aspect);
+      for (let k = 0; k < 2; k++) {
+        const a = seed * 1.7 + k * 2.63 + pi * 0.57;
+        const reach = p[3] * (1.12 + hash2(pi + 1.7, k + 2.1) * 0.16);
+        const sr = p[3] * (0.20 + hash2(pi + 4.9, k + 8.3) * 0.11);
+        const sx = p[0] + Math.cos(a) * reach;
+        const sz = p[2] + Math.sin(a) * reach;
+        const ss = seed + 4.9 + k * 2.2;
+        water.organicDisc(sx, 0.024, sz, sr, 30, PAL.water, PAL.waterEdge, ss, 0.82);
+      }
+    }
 
     /* ---- street surface detail: pavers, drains, covers, bollards ---- */
     for (const sx of [-1, 1]) {
@@ -787,7 +820,7 @@
         { name: "curtain", mesh: curtain, mat: { rough: 0.18, metal: 0.48, emissive: 0, alpha: 1, detail: 0.85, reflect: 0.60 } },
         { name: "metal", mesh: metal, mat: { rough: 0.38, metal: 0.68, emissive: 0, alpha: 1, detail: 0.30, reflect: 0.18 } },
         { name: "detail", mesh: detail, mat: { rough: 0.72, metal: 0.15, emissive: 0, alpha: 1, detail: 0.55, reflect: 0.04 } },
-        { name: "water", mesh: water, mat: { rough: 0.06, metal: 0.40, emissive: 0, alpha: 1, detail: 0, reflect: 0 } },
+        { name: "water", mesh: water, mat: { rough: 0.06, metal: 0.40, emissive: 0, alpha: 0.84, detail: 0, reflect: 0 } },
         { name: "light", mesh: light, mat: { rough: 0.22, metal: 0.0, emissive: 2.4, alpha: 1, detail: 0, reflect: 0.08 } },
         { name: "uv", mesh: uv, mat: { rough: 0.2, metal: 0.0, emissive: 0, alpha: 1 } },
         ...signalBatches,

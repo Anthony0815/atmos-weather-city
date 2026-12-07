@@ -1606,6 +1606,11 @@ void main(){
 
   WS.prototype._drawBatch = function (batch, water) {
     const gl = this.gl, U = this.U.scene, m = batch.mat;
+    if (water) {
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.depthMask(false);
+    }
     gl.uniform1f(U.uEmissive, m.emissive || 0);
     gl.uniform1f(U.uRough, m.rough != null ? m.rough : 0.8);
     gl.uniform1f(U.uMetal, m.metal || 0);
@@ -1619,6 +1624,10 @@ void main(){
     gl.uniformMatrix4fv(U.uModel, false, model);
     gl.bindVertexArray(batch.vao);
     gl.drawArrays(gl.TRIANGLES, 0, batch.count);
+    if (water) {
+      gl.depthMask(true);
+      gl.disable(gl.BLEND);
+    }
   };
 
   WS.prototype._renderReflection = function () {
